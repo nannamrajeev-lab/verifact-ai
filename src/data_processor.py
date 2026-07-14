@@ -66,14 +66,14 @@ class DataProcessor:
         return chunks
 
     def process_document(self, pdf_path: str) -> dict:
-    """
-    Complete document processing pipeline.
-    """
-    text = self.load_pdf(pdf_path)
-    text = self.clean_text(text)
-    chunks = self.chunk_text(text)
+        """
+        Complete document processing pipeline.
+        """
+        text = self.load_pdf(pdf_path)
+        text = self.clean_text(text)
+        chunks = self.chunk_text(text)
 
-    return {
-        "text": text,
-        "chunks": chunks
-    }
+        return {
+            "text": text,
+            "chunks": chunks
+            }

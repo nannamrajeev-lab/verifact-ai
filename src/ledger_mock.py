@@ -19,6 +19,7 @@ class ComplianceLedger:
 
     @staticmethod
     def _sha256(payload: str) -> str:
+        """Generate SHA-256 hash."""
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
     @classmethod
@@ -31,7 +32,7 @@ class ComplianceLedger:
     @classmethod
     def generate_context_hash(cls, retrieved_context: List[str]) -> str:
         """
-        Generate hash of the retrieved RAG context.
+        Generate SHA-256 hash of the retrieved RAG context.
         """
         context = "\n".join(retrieved_context)
         return cls._sha256(context)
@@ -47,7 +48,7 @@ class ComplianceLedger:
         engine: str,
     ) -> Dict:
         """
-        Generates a cryptographically verifiable audit receipt.
+        Generate a cryptographically verifiable audit receipt.
         """
 
         timestamp = time.time()
@@ -97,4 +98,4 @@ class ComplianceLedger:
         """
         Export receipt as formatted JSON.
         """
-        return json.dumps(receipt, indent=4)
+        return json.dumps(receipt, indent=4, sort_keys=True)

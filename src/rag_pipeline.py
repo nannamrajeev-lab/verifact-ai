@@ -89,59 +89,175 @@ class VeriFactRAGPipeline:
 
     def generate_explanation(self, query: str, context_chunks: list) -> tuple[str, str]:
         """
-        Synthesizes a response using retrieved context with cloud-to-local failover.
-        Returns: (generated_answer, source_engine)
-        """
-        if not context_chunks:
-            return "No document context is currently loaded. Please upload a PDF file first.", "NONE"
+        Generates a grounded compliance explanation using either Gemini
+        or the local Flan-T5 fallback.
 
-        # Build highly grounded engineering prompts to prevent hallucinations
-        context_block = "\n".join([f"- {chunk}" for chunk in context_chunks])
-        prompt = (
-            "You are an elite legal and corporate compliance auditor.\n"
-            "Analyze the document text snippets provided below to answer the query.\n"
-            "Your answer must rely strictly on the provided text blocks. Do not make up facts.\n\n"
-            f"--- RELEVANT CONTEXT ---\n{context_block}\n\n"
-            f"--- USER AUDIT QUERY ---\n{query}\n\n"
-            "Executive Audit Summary:"
+        Returns:
+            (answer, engine_name)
+        """
+
+        if not context_chunks:
+            return (
+                "No document has been indexed yet. Please upload a document first.",
+                "NONE",
+            )
+
+        # --------------------------------------------------------
+        # Build Context
+        # --------------------------------------------------------
+
+        gemini_context = "\n\n".join(
+            f"Context {i+1}:\n{chunk}"
+            for i, chunk in enumerate(context_chunks)
         )
 
-        # Execution Route 1: High-tier Cloud Execution
+        # Flan-T5 performs much better with only the top 3 chunks
+        local_context = "\n\n".join(
+            f"Context {i+1}:\n{chunk}"
+            for i, chunk in enumerate(context_chunks[:3])
+        )
+
+        # --------------------------------------------------------
+        # Gemini Prompt
+        # --------------------------------------------------------
+
+        gemini_prompt = f"""
+    You are a senior legal and corporate compliance auditor.
+
+    Answer the user's question ONLY using the supplied document excerpts.
+
+    If the answer is not present, clearly state that the document does not contain enough information.
+
+    Return your response in this format:
+
+    Summary:
+    <2-4 sentence summary>
+
+    Compliance Assessment:
+    - Overall Risk:
+    - Key Findings:
+    - Potential Concerns:
+
+    Question:
+    {query}
+
+    Document Context:
+    {gemini_context}
+    """
+
+        # --------------------------------------------------------
+        # Local Flan-T5 Prompt
+        # --------------------------------------------------------
+
+        local_prompt = f"""
+        Summarize the following document in 4 concise sentences.
+
+        Document:
+
+        {local_context}
+
+        Summary:
+        """
+
+        # --------------------------------------------------------
+        # Gemini
+        # --------------------------------------------------------
+
         if not self.fallback_to_local and self.gemini_client:
+
             try:
+
                 response = self.gemini_client.models.generate_content(
                     model="gemini-2.5-flash",
-                    contents=prompt
+                    contents=gemini_prompt,
                 )
-                return response.text.strip(), "Gemini-Cloud"
-            except Exception as cloud_err:
-                print(f"Cloud generation interrupted ({cloud_err}). Activating local failover system...")
-                if not self.local_generator:
+
+                text = response.text.strip()
+
+                if text:
+                    return text, "Gemini"
+
+            except Exception as e:
+
+                print(f"Gemini failed: {e}")
+
+                if self.local_generator is None:
                     self._init_local_transformer()
 
-        # Execution Route 2: Local Hardware Generation Fallback
-        try:
-            # Flan-T5 max context safety optimization
-            local_response = self.local_generator(
-                prompt[:1024], 
-                max_length=256, 
-                temperature=0.2,
-                do_sample=False
-            )
-            return local_response[0]["generated_text"].strip(), "Flan-T5-Local"
-        except Exception as local_err:
-            return f"Critical failure across all active processing modules: {local_err}", "FAILURE"
+        # --------------------------------------------------------
+        # Local Flan-T5
+        # --------------------------------------------------------
 
+        try:
+
+            response = self.local_generator(
+                local_prompt,
+                max_new_tokens=180,
+                do_sample=False,
+                temperature=0.1,
+                repetition_penalty=1.2,
+            )
+
+            answer = response[0]["generated_text"].strip()
+
+            if not answer:
+                answer = (
+                    "The local language model could not generate a meaningful "
+                    "summary for this document."
+                )
+
+            return answer, "Local Flan-T5"
+
+        except Exception as e:
+
+            return (
+                f"Local generation failed: {e}",
+                "FAILURE",
+            )
     def execute_rag_flow(self, query: str, top_k: int = 4) -> dict:
         """
-        The unified operational entrypoint combining retrieval and abstractive synthesis.
+        Unified RAG execution pipeline.
+
+        - Document summary requests bypass FAISS and use the beginning of the document.
+        - Specific questions use semantic retrieval.
         """
-        retrieved_context = self.retrieve_context(query, top_k=top_k)
-        answer, engine_used = self.generate_explanation(query, retrieved_context)
-        
+
+        normalized_query = query.strip().lower()
+
+        summary_triggers = [
+            "summarize",
+            "summary",
+            "overview",
+            "describe",
+            "what is this document",
+            "explain this document",
+            "give me an overview",
+        ]
+
+        is_summary_request = any(
+            trigger in normalized_query
+            for trigger in summary_triggers
+        )
+
+        if is_summary_request:
+            # Use the first few chunks as representative context
+            retrieved_context = self.metadata_chunks[:3]
+        else:
+            # Normal semantic retrieval
+            retrieved_context = self.retrieve_context(
+                query,
+                top_k=top_k,
+            )
+
+        answer, engine_used = self.generate_explanation(
+            query,
+            retrieved_context,
+        )
+
         return {
             "query": query,
             "answer": answer,
             "engine": engine_used,
-            "context": retrieved_context
+            "context": retrieved_context,
+            "mode": "Document Summary" if is_summary_request else "Semantic Search",
         }
